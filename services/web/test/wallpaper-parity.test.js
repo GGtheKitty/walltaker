@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import copy from './fixtures/original-copy.json' with {type:'json'};
 import {parseDocument} from 'htmlparser2';
-import {form,setup,show,list,selector,e621,e621Results,kinkTools,card} from '../src/templates/wallpaper.js';
+import {form,setup,show,list,selector,e621,e621Results,kinkTools,card,details} from '../src/templates/wallpaper.js';
 import {html} from '../src/templates/html.js';
 
 const user={id:7,username:'CopyReview',set_count:400,mascot:'ki',pervert:false};
@@ -40,6 +40,16 @@ test('list/detail toolbars keep un-underlined links and visible heading icon spa
   const output=String(list(view())),dom=parseDocument(output);assert.match(output,/<ion-icon[^>]+name="document"[^>]*><\/ion-icon> Your Links/);
   assert.equal(elements(dom,node=>node.name==='a'&&node.attribs.href==='/links/wizard')[0].attribs.class,'no-underline');
   const detailDom=parseDocument(String(show(view())));assert.equal(elements(detailDom,node=>node.name==='a'&&node.attribs.href==='/links/12/edit')[0].attribs.class,'no-underline');
+});
+test('wallpaper details keep thumbnail and original image sources separate, with posters for videos',()=>{
+  for(const extension of ['jpg','png','webp','gif','mp4','webm']){
+    const wallpaper={...link,post_url:`https://example.test/original.${extension}`,post_thumbnail_url:'https://example.test/thumbnail.jpg'};
+    const dom=parseDocument(String(details(view(),wallpaper)));
+    const figure=elements(dom,node=>node.name==='figure')[0],image=elements(figure,node=>node.name==='img')[0];
+    assert.equal(image.attribs.src,wallpaper.post_thumbnail_url);
+    assert.equal(figure.attribs['data-embiggen-toggle-thumbnail-value'],wallpaper.post_thumbnail_url);
+    assert.equal(figure.attribs['data-embiggen-toggle-original-value'],['mp4','webm'].includes(extension)?wallpaper.post_thumbnail_url:wallpaper.post_url);
+  }
 });
 test('e621 uses original search field selectors, nested styled kink chips, stars and empty initial results',async()=>{
   const v=view(),output=String(e621(v)),dom=parseDocument(output);assert.equal(byId(dom,'tags').attribs.type,'text');assert.equal(byId(dom,'tags').attribs.name,'tags');

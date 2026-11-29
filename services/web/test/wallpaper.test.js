@@ -211,3 +211,61 @@ test('embedded typed and kink searches render results, outages and retries in Tu
   assert.deepEqual(errors,[]);
   assert.equal(new URL(page.url()).pathname,'/links/alias');
 });
+
+test('wallpaper expansion loads the original, restores the thumbnail and follows live updates', {skip:!process.env.WALLTAKER_TEST_BROWSER},async t=>{
+  const {chromium}=await import('playwright-core');
+  const {createBroadcastRenderer}=await import('../src/broadcasts.js');
+  const {state,get}=await fixture(t,{anonymous:true});
+  const base=new URL((await get('/links/12')).url).origin;
+  const browser=await chromium.launch({executablePath:process.env.WALLTAKER_TEST_BROWSER,headless:true,args:['--no-sandbox']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage(),requests=new Set(),errors=[];
+  let failOriginal=false;
+  page.setDefaultTimeout(10000);
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.addInitScript(()=>localStorage.setItem('age','true'));
+  await page.route('**/*',route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname==='/e621-media' || url.hostname==='static1.e621.net'){
+      requests.add(url.href);
+      if(failOriginal && url.pathname==='/e621-media')return route.fulfill({status:502,body:'Unavailable'});
+      return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"></svg>'});
+    }
+    return url.origin===base?route.continue():route.abort();
+  });
+  await page.goto(base+'/links/12');
+  const figure=page.locator('#link_details_12 figure'),image=figure.locator('img'),toggle=figure.locator('button');
+  const thumbnail=await figure.getAttribute('data-embiggen-toggle-thumbnail-value');
+  const original=await figure.getAttribute('data-embiggen-toggle-original-value');
+  assert.equal(await image.getAttribute('src'),thumbnail);
+  assert.ok(!requests.has(new URL(original,base).href),'Collapsed pages must not fetch the original');
+  const expectSource=source=>page.waitForFunction(value=>document.querySelector('#link_details_12 figure img')?.getAttribute('src')===value,source);
+  await toggle.click();await expectSource(original);
+  assert.match(await figure.getAttribute('class'),/embiggened/);
+  await toggle.click();await expectSource(thumbnail);
+  await toggle.click();await expectSource(original);
+  await page.reload();await expectSource(original);
+
+  state.link.post_url='https://static1.e621.net/data/cc/dd/cccccccccccccccccccccccccccccccc.png';
+  state.link.post_thumbnail_url='https://static1.e621.net/data/sample/cc/dd/cccccccccccccccccccccccccccccccc.jpg';
+  const render=createBroadcastRenderer({secretKeyBase:'test-native-wallpapers',baseUrl:base});
+  const updated=await render({template:'links/details',locals:{link:12},graph:{links:[state.link],users:[user]}});
+  await page.evaluate(content=>{
+    const stream=document.createElement('turbo-stream');stream.setAttribute('action','replace');stream.setAttribute('target','link_details_12');
+    const template=document.createElement('template');template.innerHTML=content;stream.append(template);document.body.append(stream);
+  },updated);
+  await page.waitForFunction(previous=>{
+    const figure=document.querySelector('#link_details_12 figure');
+    return figure?.dataset.embiggenToggleOriginalValue!==previous && figure?.classList.contains('embiggened') && figure.querySelector('img').getAttribute('src')===figure.dataset.embiggenToggleOriginalValue;
+  },original);
+  const nextThumbnail=await figure.getAttribute('data-embiggen-toggle-thumbnail-value');
+  await toggle.click();await expectSource(nextThumbnail);
+  failOriginal=true;
+  await figure.evaluate(element=>{element.dataset.embiggenToggleOriginalValue='/e621-media?token=unavailable-test-image';});
+  await toggle.click();
+  await page.waitForFunction(()=>{
+    const figure=document.querySelector('#link_details_12 figure'),image=figure?.querySelector('img');
+    return figure?.classList.contains('embiggened') && image?.getAttribute('src')===figure.dataset.embiggenToggleThumbnailValue && image.complete && image.naturalWidth>0;
+  });
+  assert.deepEqual(errors,[]);
+});
