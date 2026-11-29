@@ -16,6 +16,7 @@ test('activity storage, history, analytics and atomic domain activity with real 
   await bootstrap.query('CREATE DATABASE node_activity_test');
   const url=new URL(process.env.TEST_DATABASE_URL);url.pathname='/node_activity_test';admin=new pg.Pool({connectionString:url.href,max:2});
   for(const file of ['moderation-schema.sql','automation-schema.sql','activity-schema.sql'])await admin.query(readFileSync(new URL('./fixtures/'+file,import.meta.url),'utf8'));
+  await admin.query(readFileSync(new URL('../../../db/migrations/20261026050000_add_bot_controls.sql',import.meta.url),'utf8'));
   await admin.query(`CREATE ROLE node_activity LOGIN PASSWORD 'test';CREATE ROLE node_activity_writer LOGIN PASSWORD 'test';CREATE ROLE node_activity_social LOGIN PASSWORD 'test';CREATE ROLE node_activity_moderation LOGIN PASSWORD 'test';
    INSERT INTO users(id,username,email,password_digest,api_key,admin,created_at,updated_at) VALUES
     (1,'Alice','alice@example.test','private-hash','alicekey',false,now(),now()),(2,'Bob','bob@example.test','private-hash','bobkey',false,now(),now()),
