@@ -49,9 +49,15 @@ async function interests(ctx,username){
 async function hydrate(ctx,ids){return Object.values(ids).some(v=>v.length)?(await ctx.call('browser','hydrate',{ids})).graph:{};}
 async function kinkMutation(ctx,operation){
   if(!await signed(ctx))return;
+  const stream=ctx.req.headers.accept?.includes('text/vnd.turbo-stream.html');
   let result;
   try {result=await ctx.call('social',operation,{...command(ctx,operation),...(operation==='kink-add'?{name:ctx.body.kink?.name}:{kink_id:ctx.params.id})});}
-  catch(error){if(error.status!==422)throw error;return page(ctx,'profile-interest-error',{error:error.message,name:ctx.body.kink?.name,status:422,headers:{'content-type':'text/vnd.turbo-stream.html; charset=utf-8'}});}
+  catch(error){
+    if(error.status!==422)throw error;
+    if(!stream){ctx.flash.set('alert',error.message);return ctx.redirect(userPath(ctx.auth.user));}
+    return page(ctx,'profile-interest-error',{error:error.message,name:ctx.body.kink?.name,status:422,headers:{'content-type':'text/vnd.turbo-stream.html; charset=utf-8'}});
+  }
+  if(!stream)return ctx.redirect(userPath(ctx.auth.user));
   const data=await interests(ctx,ctx.auth.user.username);
   return page(ctx,'profile-interest-update',{...data,operation,kinkId:result.kink_id,headers:{'content-type':'text/vnd.turbo-stream.html; charset=utf-8'}});
 }

@@ -22,7 +22,7 @@ export function kinkList(v,l,{editable=false,search=false}={}) {
     const starred=memberships.some(m=>String(m.user_id)===String(l.user_id)&&String(m.kink_id)===String(k.id)&&m.is_starred);
     return html`<turbo-frame id="kink_${k.id}" class="kink ${k.works_on_e621?'valid':'untested'}">
       <a href="${search?queryURL('/porn_search/search',{tags:k.name,link:l.id,full_rerender:'1'}):'/kinks/'+k.id}" target="${search?'_self':'_top'}" ${search?html`data-turbo-frame="pornsearch_results" data-turbo-stream`:empty}>${k.name}${!editable&&starred?html` ${icon('star','big star')}`:empty}</a>
-      ${editable?html`${button(icon(starred?'star':'star-outline'),'/kinks/'+k.id+'/star',v.csrf)}${button(icon('trash'),'/kinks/'+k.id,v.csrf,{method:'delete'})}`:empty}
+      ${editable?html`${button(icon(starred?'star':'star-outline'),'/kinks/'+k.id+'/star',v.csrf,{turbo:true})}${button(icon('trash'),'/kinks/'+k.id,v.csrf,{method:'delete',turbo:true})}`:empty}
     </turbo-frame>`;
   })}</turbo-frame>`;
 }

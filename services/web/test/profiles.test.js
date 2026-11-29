@@ -9,7 +9,7 @@ import {HttpError} from '../src/errors.js';
 import {MARKDOWN_MARKER,filterProfileDomains,renderedProfile,sanitizeProfileHTML,dumpMarkdown,normalizeHostname} from '../src/profile-content.js';
 
 const now=new Date().toISOString();
-const post=fields=>({method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({authenticity_token:'valid',...fields})});
+const post=fields=>({method:'POST',headers:{'content-type':'application/x-www-form-urlencoded',accept:'text/vnd.turbo-stream.html, text/html'},body:new URLSearchParams({authenticity_token:'valid',...fields})});
 async function fixture(t,{anonymous=false}={}){
   const state={calls:[],anonymous,users:[{id:7,username:'Alice',mascot:'ki',advanced:false,profile_id:41,set_count:30},{id:8,username:'Bob',mascot:'warren',advanced:true,profile_id:42,set_count:40}],profiles:[{id:41,user_id:7,name:'First style',content:MARKDOWN_MARKER+'# Original\n\n**Biography**',public:true,updated_at:now},{id:42,user_id:8,name:'Private style',content:'<p>Other profile</p>',public:false,updated_at:now},{id:43,user_id:8,name:'Shared style',content:'<div>Shared</div><style>body {--accent:green}</style>',public:true,updated_at:now}],memberships:[{id:1,user_id:7,kink_id:21,is_starred:true}],kinks:[{id:21,name:'test_kink',works_on_e621:false}],links:[{id:12,user_id:7,never_expires:true,friends_only:false,terms:'Link terms',blacklist:'',min_score:0}]};
   const graph=()=>structuredClone({users:state.users,profiles:state.profiles,links:state.links,memberships:state.memberships,kinks:state.kinks,past_links:[],abilities:[],leashes:[],icons:[]});
@@ -50,7 +50,7 @@ async function fixture(t,{anonymous=false}={}){
       if(op==='kinks'){const u=state.users.find(u=>u.username===input.username);if(!u)throw new HttpError(404,'Missing user');return {user:u,kinks:state.kinks.filter(k=>state.memberships.some(h=>h.user_id===u.id&&h.kink_id===k.id))};}
       if(op==='kink')return {kink:state.kinks.find(k=>String(k.id)===String(input.kink_id)),users:state.users.slice(0,1)};
       if(op==='kink-star'){const h=state.memberships.find(h=>h.user_id===7&&String(h.kink_id)===String(input.kink_id));h.is_starred=!h.is_starred;return {kink_id:h.kink_id};}
-      if(op==='kink-add'){state.kinks.push({id:22,name:input.name,works_on_e621:false});state.memberships.push({id:2,user_id:7,kink_id:22,is_starred:false});return {kink_id:22};}
+      if(op==='kink-add'){if(!input.name?.trim())throw new HttpError(422,'Name cannot be blank.');state.kinks.push({id:22,name:input.name,works_on_e621:false});state.memberships.push({id:2,user_id:7,kink_id:22,is_starred:false});return {kink_id:22};}
       if(op==='kink-remove'){state.memberships=state.memberships.filter(h=>!(h.user_id===7&&String(h.kink_id)===String(input.kink_id)));return {kink_id:input.kink_id};}
       if(op==='kink-status')return {works:true};
       if(op==='community-interests')return {count:1,page:1,kinks:state.kinks.slice(0,1),previews:{21:{count:1,users:1,links:state.links}}};
@@ -127,6 +127,16 @@ test('kink CRUD and stars update frames without stale context; e621 test updates
   const removed=await get('/kinks/22',post({_method:'delete'}));assert.match(await removed.text(),/action="remove" target="kink_22"/);assert.ok(!state.memberships.some(h=>h.kink_id===22));
   assert.match(await (await get('/kinks/21/test/e621',post({}))).text(),/target="kink_21_e621_status"/);
 });
+test('native kink submissions redirect to the profile instead of displaying stream markup',async t=>{
+  const {state,get}=await fixture(t);
+  const native=fields=>({...post(fields),headers:{'content-type':'application/x-www-form-urlencoded',accept:'text/html'}});
+  for(const [path,fields] of [['/kinks',{'kink[name]':'new_kink'}],['/kinks/22/star',{}],['/kinks/22',{_method:'delete'}],['/kinks',{'kink[name]':''}]]){
+    const response=await get(path,native(fields));assert.equal(response.status,303);assert.equal(response.headers.get('location'),'/users/Alice');
+    assert.doesNotMatch(await response.text(),/<turbo-stream/);
+  }
+  assert.ok(!state.memberships.some(h=>h.kink_id===22));
+  const error=await get('/kinks',post({'kink[name]':''}));assert.equal(error.status,422);assert.match(error.headers.get('content-type'),/turbo-stream/);assert.match(await error.text(),/Name cannot be blank/);
+});
 test('profile sanitization retains layouts but strips scripts, handlers and unsafe URLs',()=>{
   const html=renderedProfile('<style>body {--accent:red}</style><div class="split"><script>alert(1)</script><img src="javascript:alert(1)" onerror="alert(1)"><a href="javascript:alert(1)">Click</a><iframe src="https://example.com"></iframe></div>',true);
   assert.match(html,/<style>body/);assert.match(html,/class="split"/);assert.doesNotMatch(html,/script|onerror|javascript/);assert.match(html,/iframe/);
@@ -182,5 +192,39 @@ test('By Kinks filter buttons preserve GET parameters and profile kink forms wor
   const {profilePages}=await import('../src/templates/profiles.js');
   const v={user:{id:7},targetUser:{id:7,username:'Alice'},users:new Map(),graph:{memberships:[],kinks:[]},isCurrent:true,csrf:'test',query:'some kink',mine:false,kinks:[],previews:{},page:1,count:0};
   const output=String(profilePages['profile-community'](v));assert.match(output,/method="get" action="\/link_lists"/);assert.match(output,/name="filter" value="mine"/);assert.match(output,/name="q" value="some kink"/);
+  v.graph.memberships=[{id:1,user_id:7,kink_id:21}];v.graph.kinks=[{id:21,name:'test_kink'}];
   const tools=String(profilePages['profile-interests'](v));assert.match(tools,/id="kink_tools" data-turbo="true"/);assert.match(tools,/id="kink_form" class="kink_form" data-turbo="true"/);
+  for(const action of ['/kinks/21','/kinks/21/star'])assert.ok(tools.match(/<form[^>]*>/g).some(form=>form.includes(`action="${action}"`) && form.includes('data-turbo="true"')));
+});
+
+test('kink controls update inside a profile document without navigating the outer page', {skip:!process.env.WALLTAKER_TEST_BROWSER},async t=>{
+  const {chromium}=await import('playwright-core');
+  const {state,get}=await fixture(t);
+  const base=new URL((await get('/users/Alice')).url).origin;
+  const browser=await chromium.launch({executablePath:process.env.WALLTAKER_TEST_BROWSER,headless:true,args:['--no-sandbox']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage(),errors=[];
+  page.setDefaultTimeout(10000);
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.addInitScript(()=>localStorage.setItem('age','true'));
+  await page.route('**/*',route=>new URL(route.request().url()).origin===base?route.continue():route.abort());
+  await page.goto(base+'/users/Alice');
+  const profile=page.frameLocator('iframe.profile-shell__document');
+  await profile.locator('#kink_21').waitFor();
+  const request=page.waitForRequest(r=>new URL(r.url()).pathname==='/kinks/21' && r.method()==='POST');
+  await profile.locator('#kink_21 form[action="/kinks/21"] button').click();
+  assert.equal((await request).resourceType(),'fetch','Removal must use Turbo inside the profile document');
+  await profile.locator('#kink_21').waitFor({state:'detached'});
+  assert.ok(!state.memberships.some(h=>h.kink_id===21));
+  await profile.locator('#kink_name').fill('new_kink');
+  await profile.locator('#kink_form input[type="submit"]').click();
+  await profile.locator('#kink_22').waitFor();
+  await profile.locator('#kink_22 form[action="/kinks/22/star"] button').click();
+  await profile.locator('#kink_22 form[action="/kinks/22/star"] ion-icon[name="star"]').waitFor({state:'attached'});
+  assert.ok(state.memberships.find(h=>h.kink_id===22).is_starred);
+  await profile.locator('#kink_22 form[action="/kinks/22"] button').click();
+  await profile.locator('#kink_22').waitFor({state:'detached'});
+  assert.equal(page.url(),base+'/users/Alice');
+  assert.ok(page.frames().some(frame=>frame.url()===base+'/users/Alice/profile-document'));
+  assert.deepEqual(errors,[]);
 });
