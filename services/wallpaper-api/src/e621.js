@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { buildSearch, filterPosts, validPostId } from './e621-policy.js';
 import { CommandError } from './updates.js';
+import { normalizePost } from './e621-post.js';
 
 export class E621Unavailable extends CommandError {
   constructor() { super(503, 'e621 search temporarily unavailable.'); }
@@ -11,7 +12,7 @@ export function createE621Service({ store, userAgent, fetchImpl = fetch, sleep =
   maxWait = 8000, timeout = 8000, maxBytes = 16 * 1024 * 1024 }) {
   if (!userAgent || /[\r\n]/.test(userAgent)) throw new Error('A valid E621_USER_AGENT is required');
   const pending = new Map();
-  const keyFor = (value) => 'e621:v1:' + createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const keyFor = (value) => 'e621:v2:' + createHash('sha256').update(JSON.stringify(value)).digest('hex');
   const slot = async () => {
     const started = now();
     for (;;) {
@@ -69,12 +70,13 @@ export function createE621Service({ store, userAgent, fetchImpl = fetch, sleep =
     const key = keyFor(['search', query.tags, query.page, query.limit, query.videos]);
     return protect(async () => {
       const posts = await cached(key, async () => {
-        const params = new URLSearchParams({ tags: query.tags });
+        // Extended mode preserves the tag categories used by wallpaper automation.
+        const params = new URLSearchParams({ tags: query.tags, mode: 'extended' });
         if (query.page) params.set('page', query.page);
         params.set('limit', String(query.limit));
         const body = await request('/posts.json?' + params);
-        if (!body || !Array.isArray(body.posts)) throw new E621Unavailable();
-        const result = filterPosts(body.posts, query.videos);
+        if (!Array.isArray(body)) throw new E621Unavailable();
+        const result = filterPosts(body.map(normalizePost), query.videos);
         await store.set(key, result, !result.length || /order:random/i.test(query.tags) ? 60 : 2700);
         return result;
       });
@@ -93,8 +95,8 @@ export function createE621Service({ store, userAgent, fetchImpl = fetch, sleep =
     async post({ post_id }) {
       if (!validPostId(post_id)) throw new CommandError(422, 'Invalid post ID.');
       return protect(async () => cached(keyFor(['post', String(post_id)]), async () => {
-        const body = await request(`/posts/${post_id}.json`, true);
-        const post = body == null ? null : filterPosts([body.post], true)[0];
+        const body = await request(`/posts/${post_id}.json?mode=extended`, true);
+        const post = body == null ? null : filterPosts([normalizePost(body)], true)[0];
         if (body != null && (!post || String(post.id) !== String(post_id))) throw new E621Unavailable();
         await store.set(keyFor(['post', String(post_id)]), { post: post || null }, post ? 2700 : 60);
         return { post: post || null };

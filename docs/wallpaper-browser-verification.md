@@ -58,6 +58,14 @@ Compatibility URLs: `/search/index`, `/search/results`, `/links.json`, and
 
 ## Automated checks
 
+The shared e621 client requests the current unwrapped JSON format with
+`mode=extended` to retain tag categories used by automation and wallpaper history.
+`e621-post.js` maps `files.meta`, `files.original`, and JPEG/WebP preview/sample
+URLs into the application's internal post model. Search arrays and individual
+post objects use the same adapter, including hidden-media null URLs. Result
+caches use `e621:v2:`; the shared rate-limit gate retains its existing keys so
+old and new service processes still coordinate requests during a rollout.
+
 `services/web/test/wallpaper.test.js` covers native routes with the Rails fallback
 unavailable, settings validation/whitelisting, CSRF, privacy failures, ban and
 quarantine guards, verified e621 selection policy, wizard persistence/conflicts,

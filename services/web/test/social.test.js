@@ -10,9 +10,10 @@ import {createApp} from '../src/app.js';
 import {addSocialRoutes} from '../src/social-routes.js';
 import {HttpError} from '../src/errors.js';
 import {socialPages,message} from '../src/templates/social.js';
+import {createE621Service} from '../../wallpaper-api/src/e621.js';
 
 const now=new Date().toISOString(),form=values=>({method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({authenticity_token:'valid',...values})});
-async function fixture(t,{anonymous=false}={}){
+async function fixture(t,{anonymous=false,e621Service=null}={}){
   const state={anonymous,calls:[],users:[{id:7,username:'Alice',set_count:3},{id:8,username:'Bob',set_count:2},{id:9,username:'Chris',set_count:1}],friendships:[{id:11,sender_id:7,receiver_id:8,confirmed:true,created_at:now,updated_at:now},{id:12,sender_id:9,receiver_id:7,confirmed:false,created_at:now,updated_at:now}],threads:[{id:21,name:null}],participants:[{id:31,message_thread_id:21,user_id:7,notify:true},{id:32,message_thread_id:21,user_id:8,notify:true}],messages:[{id:61,message_thread_id:21,from_user_id:8,content:'Hello <script>private</script> https://example.test',created_at:now}],leashes:[{id:41,master_id:7,pet_id:8,friendship_id:11,flair:'Pet',created_at:now}],surrenders:[{id:51,user_id:7,controller_user_id:8,friendship_id:11,accepted_consequences:true,pending:true,expires_at:new Date(Date.now()+3600000).toISOString(),updated_at:now}],notifications:[{id:71,user_id:7,text:'Private notice',notification_type:9,created_at:now,link:'/friendships'}],scoops:[{id:81,user_id:7,details:'My scoop',was_shown:false,created_at:now,updated_at:now}]};
   const graph=()=>structuredClone({...Object.fromEntries(['users','friendships','threads','participants','messages','leashes','surrenders','scoops'].map(key=>[key,state[key]])),surrender_valid:['51'],recent_sets:[],profiles:[],memberships:[],kinks:[],links:[]});
   const thread=id=>{if(String(id)!=='21'||!state.participants.some(p=>p.user_id===7))throw new HttpError(404,'Thread was not found, or you were removed from it.');return state.threads[0];};
@@ -27,7 +28,7 @@ async function fixture(t,{anonymous=false}={}){
       if(op==='surrender-assume'||op==='surrender-return')return {user:state.users[op==='surrender-return'?1:0],surrender:op==='surrender-return'?null:{id:51,controller_user_id:8},graph:graph(),clear_legacy:true,cookies:[{name:'walltaker_session',value:'rotated-social-session'}]};
     }
     if(group==='activity')return {visit:{id:1}};
-    if(group==='e621')return {post:{file:{url:'https://static1.e621.net/data/aa/bb/0123456789abcdef0123456789abcdef.jpg'}}};
+    if(group==='e621')return e621Service?e621Service[op](input):{post:{file:{url:'https://static1.e621.net/data/aa/bb/0123456789abcdef0123456789abcdef.jpg'}}};
     if(group==='automation')return {entry:{message:'News <script>',image_url:'https://example.test/backdrop.jpg',lizard_image_url:'mascot/news/TaylorDeskOpen.png'}};
     if(group==='social'){
       if(state.unavailable)throw new HttpError(503,'Unavailable');
@@ -77,6 +78,22 @@ test('all social/community pages and frame fragments render natively with the Ra
     const response=await get(path);assert.equal(response.status,200,path);assert.equal(response.headers.get('x-walltaker-renderer'),'node-native',path);assert.doesNotMatch(await response.text(),/undefined|<%/);
   }
   const frame=await get('/surrenders/new',{headers:{'turbo-frame':'surrender_form_wrapper'}});assert.doesNotMatch(await frame.text(),/<!doctype/i);
+});
+test('chat post links render media from the unwrapped extended e621 response',async t=>{
+  const requests=[],url='https://static1.e621.net/data/aa/bb/0123456789abcdef0123456789abcdef.jpg';
+  const e621Service=createE621Service({userAgent:'Walltaker-chat-test',
+    store:{get:async()=>null,set:async()=>{},takeSlot:async()=>0,pause:async()=>{}},
+    fetchImpl:async endpoint=>{
+      requests.push(new URL(endpoint));
+      return Response.json({id:123,files:{meta:{ext:'jpg'},original:{url},preview:{jpg:url},sample:{jpg:url}},tags:{general:['cat']},rating:'s'});
+    },
+  });
+  const {state,get}=await fixture(t,{e621Service});
+  state.messages[0].content='Look https://e621.net/posts/123';
+  const response=await get('/messages/21');assert.equal(response.status,200);
+  const body=await response.text();assert.match(body,/<img src="\/e621-media\?token=/);assert.doesNotMatch(body,/Dead link/);
+  assert.equal(requests.length,1);assert.equal(requests[0].pathname,'/posts/123.json');
+  assert.equal(requests[0].searchParams.get('mode'),'extended');assert.equal(requests[0].searchParams.has('v1'),false);
 });
 test('private pages require login while leaderboard, public leashes, scoop interviews and newsroom remain public',async t=>{
   const {get}=await fixture(t,{anonymous:true});

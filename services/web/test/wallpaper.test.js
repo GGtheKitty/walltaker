@@ -8,6 +8,7 @@ import {createBackend} from '../src/backend.js';
 import {HttpError} from '../src/errors.js';
 import {normalizeSettings} from '../../wallpaper-api/src/link-settings.js';
 import {applyWizard} from '../../wallpaper-api/src/link-wizard.js';
+import {createE621Service} from '../../wallpaper-api/src/e621.js';
 
 const user={id:7,username:'Alice',set_count:400,mascot:'ki'},other={id:8,username:'Bob'};
 const initial={id:12,user_id:7,never_expires:true,expires:null,friends_only:false,blacklist:'gore',theme:null,min_score:0,terms:'Hello <script>attack()</script><b>world</b>',post_url:'https://static1.e621.net/data/aa/bb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg',post_thumbnail_url:'https://static1.e621.net/data/preview/aa/bb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg',post_description:'Test',created_at:new Date().toISOString(),updated_at:new Date().toISOString(),wizard_page:null};
@@ -15,6 +16,14 @@ const post={id:999,file:{url:'https://static1.e621.net/data/cc/dd/cccccccccccccc
 const form=fields=>({method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({authenticity_token:'valid',...fields})});
 async function fixture(t,{anonymous=false,quarantined=false,ban=false,unavailable=false,masterOnly=false}={}) {
   const state={link:{...initial},calls:[],comments:[],memberships:[],kinks:[],anonymous,quarantined,ban,unavailable,masterOnly};
+  const cache=new Map();
+  const e621Service=createE621Service({userAgent:'Walltaker-web-test',
+    store:{get:async key=>cache.get(key)??null,set:async(key,value)=>cache.set(key,value),takeSlot:async()=>0,pause:async()=>{}},
+    fetchImpl:async url=>{
+      const request=new URL(url);assert.equal(request.searchParams.get('mode'),'extended');assert.equal(request.searchParams.has('v1'),false);
+      return Response.json([{id:post.id,files:{meta:{ext:'png'},original:post.file,preview:{jpg:post.preview.url,webp:null},sample:{jpg:post.sample.url,webp:null}},tags:post.tags,rating:post.rating,description:post.description}]);
+    },
+  });
   const graph=()=>({links:[state.link],users:[user,other],abilities:state.masterOnly?[{id:1,link_id:12,ability:'is_master_only'}]:[],memberships:state.memberships,kinks:state.kinks,leashes:[],past_links:[],connected:[]});
   const backend=async(group,op,input)=>{
     state.calls.push({group,op,input});
@@ -58,9 +67,7 @@ async function fixture(t,{anonymous=false,quarantined=false,ban=false,unavailabl
     if(group==='wallpaper')return op==='history'?[{...post,post_url:post.file.url,id:1}]:{};
     if(group==='e621') {
       if(state.unavailable)throw new HttpError(503,'Unavailable');
-      if(op==='query')return {suffix:'-gore score:>0'};
-      if(op==='select')return input.post_id==='0'?null:post;
-      return [post];
+      return e621Service[op](input);
     }
     throw Error('Unexpected '+group+'/'+op);
   };
@@ -120,6 +127,11 @@ test('eight-step wizard persists each choice, resumes, rejects stale steps and f
 test('e621 outages preserve retry forms, and update-and-test saves before reporting outage',async t=>{
   const {state,get}=await fixture(t,{unavailable:true});
   const response=await get('/porn_search/search?link=12&tags=cat',{headers:{'turbo-frame':'pornsearch_results'}});assert.equal(response.status,503);assert.match(await response.text(),/temporarily unavailable/);
+  for(const target of ['link=12','message_thread=3']) {
+    const failed=await get('/porn_search/search?'+target+'&tags=cat&full_rerender=1',{headers:{'turbo-frame':'pornsearch_results',accept:'text/vnd.turbo-stream.html'}});
+    assert.equal(failed.status,503);assert.match(failed.headers.get('content-type'),/turbo-stream/);
+    const body=await failed.text();assert.match(body,/target="pornsearch_input"/);assert.match(body,/id="tags"[^>]*value="cat"/);assert.match(body,/target="pornsearch_results"/);assert.match(body,/temporarily unavailable/);
+  }
   const updated=await get('/links/12',form({_method:'patch','link[terms]':'Saved despite outage',commit:'Update and Test'}));assert.equal(updated.status,303);assert.equal(state.link.terms,'Saved despite outage');
 });
 test('comments, reactions, abilities, export and embed formats use their own Node services',async t=>{
@@ -154,4 +166,48 @@ test('e621 browser pages carry the link owner’s kinks through the full view mo
     const stream=await selected.text();assert.match(stream,/target="pornsearch_input"/);assert.match(stream,/id="tags"[^>]*value="owner_kink"/);assert.match(stream,/target="pornsearch_results"/);
   }
   assert.ok(state.calls.some(c=>c.group==='e621'&&c.op==='search'&&c.input.tags==='owner_kink'));
+});
+
+// Optional real-Turbo regression: WALLTAKER_TEST_BROWSER=/path/to/chromium
+test('embedded typed and kink searches render results, outages and retries in Turbo', {skip:!process.env.WALLTAKER_TEST_BROWSER}, async t=>{
+  const {chromium}=await import('playwright-core');
+  const {state,get}=await fixture(t,{anonymous:true});
+  state.memberships=[{id:1,user_id:7,kink_id:21}];
+  state.kinks=[{id:21,name:'owner_kink',works_on_e621:true}];
+  const base=new URL((await get('/links/12')).url).origin;
+  const browser=await chromium.launch({executablePath:process.env.WALLTAKER_TEST_BROWSER,headless:true,args:['--no-sandbox']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage(),errors=[];
+  page.setDefaultTimeout(10000);
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.addInitScript(()=>localStorage.setItem('age','true'));
+  await page.route('**/*',route=>new URL(route.request().url()).origin===base?route.continue():route.abort());
+  await page.goto(base+'/links/alias');
+  const search=async(tags,status)=>{
+    await page.locator('#tags').fill(tags);
+    const response=page.waitForResponse(r=>r.url().includes('/porn_search/search?') && new URL(r.url()).searchParams.get('tags')===tags);
+    await page.getByRole('button',{name:'Search E621'}).click();
+    assert.equal((await response).status(),status);
+  };
+  await search('cat',200);
+  await page.locator('#pornsearch_results img').waitFor();
+  await page.locator('#pornsearch_results a', {hasText:'next'}).click();
+  await page.waitForFunction(()=>document.querySelector('.pornsearch_results__buttons span')?.textContent==='2');
+  await page.locator('#kink_21 a').click();
+  await page.waitForFunction(()=>document.querySelector('#tags')?.value==='owner_kink');
+  assert.equal(await page.locator('.pornsearch_results__buttons span').innerText(),'1');
+
+  state.unavailable=true;
+  await search('retry_cat',503);
+  await page.locator('#pornsearch_results [role="alert"]').waitFor();
+  assert.equal(await page.locator('#tags').inputValue(),'retry_cat');
+  await page.locator('#kink_21 a').click();
+  await page.waitForFunction(()=>document.querySelector('#tags')?.value==='owner_kink');
+  assert.match(await page.locator('#pornsearch_results').innerText(),/temporarily unavailable/);
+  state.unavailable=false;
+  await search('cat',200);
+  await page.locator('#pornsearch_results img').waitFor();
+  assert.doesNotMatch(await page.locator('#pornsearch').innerText(),/Content missing/);
+  assert.deepEqual(errors,[]);
+  assert.equal(new URL(page.url()).pathname,'/links/alias');
 });

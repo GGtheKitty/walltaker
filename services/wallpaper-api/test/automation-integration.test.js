@@ -9,6 +9,7 @@ import { createWallpaperWriter } from '../src/updates.js';
 import { createLegacyAutomationImporter } from '../src/automation-legacy.js';
 import { createNewsroom } from '../src/newsroom.js';
 import {changeBot} from '../src/bot-settings.js';
+import {createE621Service} from '../src/e621.js';
 
 pg.types.setTypeParser(1114,value=>new Date(value+'Z'));
 const post={id:321,file:{url:'https://static1.e621.net/data/aa/test.jpg',ext:'jpg'},sample:{url:'https://static1.e621.net/data/thumb.jpg'},preview:{url:null},description:'A wallpaper',tags:{general:['forest'],species:['canine']},rating:'e'};
@@ -97,6 +98,28 @@ test('persistent automation with production grants, races, restart recovery, for
     const schedule=(await admin.query("SELECT extract(epoch FROM next_run_at-now()) AS wait,last_checked_at FROM node_automation_schedules WHERE name='ki'")).rows[0];
     assert.ok(Number(schedule.wait)>175&&Number(schedule.wait)<=180);assert.ok(schedule.last_checked_at);
    }
+  });
+  await t.test('bot jobs persist media and categorized tags through the new e621 response adapter',async()=>{
+   await reset();
+   await admin.query("INSERT INTO link_abilities(link_id,ability,created_at,updated_at) VALUES(1,'can_be_set_by_lizard',now(),now())");
+   const requests=[];
+   const migratedE621=createE621Service({userAgent:'Walltaker-automation-test',
+    store:{get:async()=>null,set:async()=>{},takeSlot:async()=>0,pause:async()=>{}},
+    fetchImpl:async url=>{requests.push(new URL(url));return Response.json([{id:post.id,
+     files:{meta:{ext:'jpg'},original:post.file,preview:{jpg:null,webp:null},sample:{jpg:post.sample.url,webp:null}},
+     tags:post.tags,rating:post.rating,description:post.description}]);},
+   });
+   const migrated=createAutomation({pool,store:{onlineIds:async()=>[]},e621:migratedE621,writeWallpaper,newsroom});
+   await migrated.request('round',{bot:'ki',request_key:'new-e621-format'});
+   for(const kind of ['bot-round','bot-link']){
+    const job=await migrated.queue.claim();assert.equal(job.kind,kind);
+    await migrated.run(job);await migrated.queue.complete(job);
+   }
+   const saved=(await admin.query('SELECT * FROM past_links WHERE link_id=1')).rows[0];
+   assert.equal(saved.post_url,post.file.url);assert.equal(saved.post_thumbnail_url,post.sample.url);
+   assert.equal((await admin.query('SELECT post_description FROM links WHERE id=1')).rows[0].post_description,post.description);
+   assert.equal(saved.tags,'forest canine rating:e');
+   assert.equal(requests.length,1);assert.equal(requests[0].searchParams.get('mode'),'extended');assert.equal(requests[0].searchParams.has('v1'),false);
   });
   await t.test('configured cooldown prevents selecting a recently changed link',async()=>{
    await reset();await configure('bot-update',{...custom,cooldown_seconds:60});

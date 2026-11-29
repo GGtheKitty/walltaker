@@ -43,6 +43,9 @@ test('list/detail toolbars keep un-underlined links and visible heading icon spa
 });
 test('e621 uses original search field selectors, nested styled kink chips, stars and empty initial results',async()=>{
   const v=view(),output=String(e621(v)),dom=parseDocument(output);assert.equal(byId(dom,'tags').attribs.type,'text');assert.equal(byId(dom,'tags').attribs.name,'tags');
+  const searchForm=elements(byId(dom,'pornsearch_input'),node=>node.name==='form')[0];
+  assert.ok('data-turbo-stream' in searchForm.attribs);
+  assert.equal(elements(searchForm,node=>node.attribs.name==='full_rerender')[0].attribs.value,'1');
   assert.ok(text(output).includes("Some of CopyReview's kinks:"));const kink=byId(dom,'kink_21');assert.equal(kink.attribs.class,'kink valid');assert.ok(elements(kink,node=>node.name==='ion-icon'&&node.attribs.name==='star').length);
   const anchor=elements(kink,node=>node.name==='a')[0];assert.equal(new URL(anchor.attribs.href,'http://localhost').searchParams.get('tags'),'test_kink');assert.equal(anchor.attribs['data-turbo-frame'],'pornsearch_results');assert.equal(anchor.attribs.target,'_self');assert.ok('data-turbo-stream' in anchor.attribs);
   assert.equal(text(byId(dom,'pornsearch_results').children.map(n=>n.data || '').join('')),'');assert.doesNotMatch(output,/that search returned nothing/);
